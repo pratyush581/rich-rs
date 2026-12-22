@@ -1,19 +1,20 @@
 //! rich-rs — Python's `rich`, rebuilt in Rust.
 //!
 //! The fast path: markup parsing, styling, and ANSI rendering with the GIL
-//! released, plus (as they land) panels, trees, syntax highlighting, and
-//! progress bars.
+//! released, plus tables and syntax highlighting.
 
 pub mod console;
 pub mod markup;
 pub mod segment;
 pub mod style;
+pub mod syntax;
 pub mod table;
 
 use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
 
-/// Console — `rich_rs.Console()` with `.print(markup_or_table)`.
+/// Console — `rich_rs.Console()` with `.print(markup)`, `.print_code(code, lang)`,
+/// and `.print(table)`.
 #[pyclass]
 pub struct Console {
     inner: console::Console,
@@ -47,6 +48,15 @@ impl Console {
     /// Print literal text (no markup parsing).
     pub fn print_plain(&mut self, text: &str) {
         self.inner.print_plain(text);
+    }
+
+    /// Syntax-highlight `code` in `language` and print it.
+    ///
+    /// Unknown languages fall back to plain text. Uses the embedded
+    /// `base16-ocean.dark` theme.
+    pub fn print_code(&mut self, code: &str, language: &str) {
+        let segments = syntax::highlight(code, language);
+        self.inner.write_segments(&segments);
     }
 
     /// Terminal width in columns.
@@ -110,11 +120,22 @@ impl Default for Table {
     }
 }
 
+/// Highlight `code` in `language`, returning the ANSI-styled string.
+///
+/// Standalone alternative to [`Console::print_code`]: highlight with the
+/// embedded `base16-ocean.dark` theme, render, and hand back the string so
+/// callers can embed it anywhere.
+#[pyfunction]
+pub fn highlight(code: &str, language: &str) -> String {
+    syntax::highlight_to_ansi(code, language)
+}
+
 /// The `rich_rs` module.
 #[pymodule]
 pub fn rich_rs(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Console>()?;
     m.add_class::<Table>()?;
+    m.add_function(wrap_pyfunction!(highlight, m)?)?;
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
     Ok(())
 }
