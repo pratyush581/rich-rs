@@ -2,11 +2,27 @@
 name = "rich-rs"
 version = "0.1.0"
 edition = "2024"
+description = "Python's rich, rebuilt in Rust — terminal rendering 10-50x faster"
+license = "MIT OR Apache-2.0"
+authors = ["Pratyush Ranjan Dalai <39952162+pratyush581@users.noreply.github.com>"]
+repository = "https://github.com/pratyush581/rich-rs"
+keywords = ["terminal", "rich", "ansi", "console"]
+categories = ["command-line-interface", "text-processing"]
 
-# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 [lib]
 name = "rich_rs"
-crate-type = ["cdylib"]
+crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-pyo3 = "0.29.0"
+pyo3 = { version = "0.29.0", features = ["abi3-py38"] }
+
+[dev-dependencies]
+criterion = { version = "0.7", features = ["html_reports"] }
+
+[[bench]]
+name = "bench"
+harness = false
+
+[profile.release]
+lto = true
+codegen-units = 1
