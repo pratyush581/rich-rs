@@ -4,7 +4,14 @@ build-backend = "maturin"
 
 [project]
 name = "rich-rs"
+description = "Python's rich, rebuilt in Rust — terminal rendering 10-50x faster"
+readme = "README.md"
+license = "MIT OR Apache-2.0"
 requires-python = ">=3.8"
+authors = [
+    { name = "Pratyush Ranjan Dalai", email = "39952162+pratyush581@users.noreply.github.com" },
+]
+keywords = ["terminal", "rich", "ansi", "console"]
 classifiers = [
     "Programming Language :: Rust",
     "Programming Language :: Python :: Implementation :: CPython",
