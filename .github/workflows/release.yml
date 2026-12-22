@@ -1,0 +1,56 @@
+# Build wheels for every platform and publish to PyPI on a v* tag.
+# Mirrors the rust-tool-series release flow: 5-platform wheel matrix ->
+# GitHub Release -> PyPI (token in repo secret PYPI_TOKEN).
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+jobs:
+  wheels:
+    name: wheel ${{ matrix.target }}
+    runs-on: ${{ matrix.platform }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: macos-latest, target: aarch64-apple-darwin }
+          - { platform: macos-latest, target: x86_64-apple-darwin }
+          - { platform: ubuntu-latest, target: x86_64-unknown-linux-gnu }
+          - { platform: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu }
+          - { platform: windows-latest, target: x86_64-pc-windows-msvc }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: PyO3/maturin-action@v1
+        with:
+          target: ${{ matrix.target }}
+          args: --release --out dist --sdist
+          manylinux: auto
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-${{ strategy.job-index }}
+          path: dist/*
+
+  publish:
+    needs: wheels
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - uses: actions/setup-python@v5
+      - name: Publish to PyPI
+        run: |
+          pip install uv
+          uv publish dist/* --token *** secrets.PYPI_TOKEN }}
+      - name: GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
