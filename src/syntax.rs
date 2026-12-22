@@ -64,6 +64,14 @@ fn to_style(s: &syntect::highlighting::Style, bg: &Color) -> Style {
     }
 }
 
+/// True when `language` names a syntax in the embedded set.
+///
+/// Used by the markdown renderer to decide between highlighting a fenced
+/// code block and rendering it dim.
+pub fn knows(language: &str) -> bool {
+    syntax_set().find_syntax_by_token(language).is_some()
+}
+
 /// Highlight `code` in `language` into styled segments.
 ///
 /// Adjacent spans sharing one style are merged. Unknown languages produce a
