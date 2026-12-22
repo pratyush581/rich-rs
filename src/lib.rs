@@ -8,6 +8,7 @@ pub mod console;
 pub mod markup;
 pub mod segment;
 pub mod style;
+pub mod syntax;
 
 use pyo3::prelude::*;
 
@@ -37,6 +38,15 @@ impl Console {
         self.inner.print_plain(text);
     }
 
+    /// Syntax-highlight `code` in `language` and print it.
+    ///
+    /// Unknown languages fall back to plain text. Uses the embedded
+    /// `base16-ocean.dark` theme.
+    pub fn print_code(&mut self, code: &str, language: &str) {
+        let segments = syntax::highlight(code, language);
+        self.inner.write_segments(&segments);
+    }
+
     /// Terminal width in columns.
     #[getter]
     pub fn width(&self) -> usize {
@@ -50,10 +60,21 @@ impl Default for Console {
     }
 }
 
+/// Highlight `code` in `language`, returning the ANSI-styled string.
+///
+/// Standalone alternative to [`Console::print_code`]: highlight with the
+/// embedded `base16-ocean.dark` theme, render, and hand back the string so
+/// callers can embed it anywhere.
+#[pyfunction]
+pub fn highlight(code: &str, language: &str) -> String {
+    syntax::highlight_to_ansi(code, language)
+}
+
 /// The `rich_rs` module.
 #[pymodule]
 pub fn rich_rs(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Console>()?;
+    m.add_function(wrap_pyfunction!(highlight, m)?)?;
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
     Ok(())
 }
