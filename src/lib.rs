@@ -1,14 +1,16 @@
 //! rich-rs — Python's `rich`, rebuilt in Rust.
 //!
 //! The fast path: markup parsing, styling, and ANSI rendering with the GIL
-//! released, plus tables, syntax highlighting, markdown, prompts, and
-//! GIL-free dynamic renderables — progress bars, spinners, and live displays
-//! driven by background threads.
+//! released, plus tables, panels, trees, columns, syntax highlighting,
+//! markdown, prompts, and GIL-free dynamic renderables — progress bars,
+//! spinners, and live displays driven by background threads.
 
+pub mod columns;
 pub mod console;
 pub mod live;
 pub mod markdown;
 pub mod markup;
+pub mod panel;
 pub mod progress;
 pub mod prompt;
 pub mod segment;
@@ -16,6 +18,7 @@ pub mod spinner;
 pub mod style;
 pub mod syntax;
 pub mod table;
+pub mod tree;
 
 use std::io::{self, Write};
 use std::sync::{
@@ -27,7 +30,7 @@ use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
 
 /// Console — `rich_rs.Console()` with `.print(markup)`, `.print_code(code, lang)`,
-/// `.print(table | markdown | progress_bar | spinner | live)`.
+/// `.print(table | markdown | panel | tree | columns | progress_bar | spinner | live)`.
 #[pyclass]
 pub struct Console {
     inner: console::Console,
@@ -44,8 +47,9 @@ impl Console {
     }
 
     /// Print rich markup (`console.print("[bold]hi[/]")`), a [`Table`], a
-    /// [`Markdown`] document, a [`ProgressBar`], a [`Spinner`] (its next
-    /// frame), or a [`Live`] display (its current frame).
+    /// [`Markdown`] document, a [`Panel`], a [`Tree`], a [`Columns`] layout, a
+    /// [`ProgressBar`], a [`Spinner`] (its next frame), or a [`Live`] display
+    /// (its current frame).
     pub fn print(&mut self, obj: &Bound<'_, PyAny>) -> PyResult<()> {
         if let Ok(table) = obj.cast::<Table>() {
             let table = table.try_borrow()?;
@@ -56,6 +60,24 @@ impl Console {
         if let Ok(md) = obj.cast::<Markdown>() {
             let md = md.try_borrow()?;
             let segments = markdown::parse(&md.source, self.inner.width);
+            self.inner.write_segments(&segments);
+            return Ok(());
+        }
+        if let Ok(panel) = obj.cast::<Panel>() {
+            let panel = panel.try_borrow()?;
+            let segments = panel.inner.render(self.inner.width);
+            self.inner.write_segments(&segments);
+            return Ok(());
+        }
+        if let Ok(t) = obj.cast::<Tree>() {
+            let t = t.try_borrow()?;
+            let segments = t.inner.render(self.inner.width);
+            self.inner.write_segments(&segments);
+            return Ok(());
+        }
+        if let Ok(cols) = obj.cast::<Columns>() {
+            let cols = cols.try_borrow()?;
+            let segments = cols.inner.render(self.inner.width);
             self.inner.write_segments(&segments);
             return Ok(());
         }
@@ -86,7 +108,7 @@ impl Console {
             return Ok(());
         }
         Err(PyTypeError::new_err(
-            "print expects str, Table, Markdown, ProgressBar, Spinner, or Live",
+            "print expects str, Table, Markdown, Panel, Tree, Columns, ProgressBar, Spinner, or Live",
         ))
     }
 
@@ -605,6 +627,188 @@ pub fn render_markdown(source: &str, width: usize) -> String {
     console::render(&markdown::parse(source, width))
 }
 
+/// Panel — `rich_rs.Panel(content)` with `.set_title(...)`, `.set_subtitle(...)`,
+/// `.set_box("rounded"|"square")`, `.set_padding(vertical, horizontal)`,
+/// `.set_width(n)`, and `.render(width)`.
+///
+/// Content goes through the markup engine. The frame is rich's rounded box by
+/// default (`╭─╮ │ ╰─╯`), borders dim, title/subtitle bold, and CJK/emoji
+/// measure double-width.
+#[pyclass]
+pub struct Panel {
+    inner: panel::Panel,
+}
+
+#[pymethods]
+impl Panel {
+    /// A panel around `content` (markup-supported).
+    #[new]
+    pub fn new(content: &str) -> Self {
+        Self {
+            inner: panel::Panel::new(content),
+        }
+    }
+
+    /// Centered title on the top border (bold).
+    pub fn set_title(&mut self, title: &str) {
+        self.inner = self.inner.clone().with_title(title);
+    }
+
+    /// Centered subtitle on the bottom border (bold).
+    pub fn set_subtitle(&mut self, subtitle: &str) {
+        self.inner = self.inner.clone().with_subtitle(subtitle);
+    }
+
+    /// Frame style: `"rounded"` (default) or `"square"`.
+    pub fn set_box(&mut self, style: &str) {
+        let box_style = if style.eq_ignore_ascii_case("square") {
+            panel::BoxStyle::Square
+        } else {
+            panel::BoxStyle::Rounded
+        };
+        self.inner = self.inner.clone().with_box(box_style);
+    }
+
+    /// Inner padding: `vertical` blank lines and `horizontal` blank cells.
+    #[pyo3(signature = (vertical, horizontal=1))]
+    pub fn set_padding(&mut self, vertical: usize, horizontal: usize) {
+        self.inner = self.inner.clone().with_padding((vertical, horizontal));
+    }
+
+    /// Force a panel width (default: fill the render width).
+    pub fn set_width(&mut self, width: usize) {
+        self.inner = self.inner.clone().with_width(width);
+    }
+
+    /// Render to an ANSI string at `width` columns.
+    pub fn render(&self, width: usize) -> String {
+        console::render(&self.inner.render(width))
+    }
+}
+
+/// Tree — `rich_rs.Tree(label)` with `.add(...)`, `.with_ascii_guide(...)`,
+/// and `.render(width)`.
+///
+/// Children connect with rich's guide characters (`├──`, `└──`, `│`) or the
+/// ASCII fallback. Add a label (`tree.add("name")`) or a pre-built subtree
+/// (`tree.add(rich.Tree("sub"))` — cloned at add time); labels go through the
+/// markup engine and guides render dim.
+#[pyclass]
+pub struct Tree {
+    inner: tree::Tree,
+}
+
+#[pymethods]
+impl Tree {
+    /// A tree rooted at `label` (markup-supported).
+    #[new]
+    pub fn new(label: &str) -> Self {
+        Self {
+            inner: tree::Tree::new(label),
+        }
+    }
+
+    /// Add a child: a label, or a pre-built [`Tree`] subtree.
+    pub fn add(&mut self, child: &Bound<'_, PyAny>) -> PyResult<()> {
+        if let Ok(sub) = child.cast::<Tree>() {
+            let sub = sub.try_borrow()?;
+            self.inner.add_tree(sub.inner.clone());
+            return Ok(());
+        }
+        if let Ok(label) = child.extract::<String>() {
+            self.inner.add(label);
+            return Ok(());
+        }
+        Err(PyTypeError::new_err("add expects str or Tree"))
+    }
+
+    /// Use ASCII guides (`` |-- ``, `` `-- ``, `| `) instead of unicode.
+    pub fn with_ascii_guide(&mut self, ascii: bool) {
+        self.inner = self.inner.clone().with_ascii_guide(ascii);
+    }
+
+    /// Number of children.
+    #[getter]
+    pub fn len(&self) -> usize {
+        self.inner.len()
+    }
+
+    /// True when the tree has no children.
+    #[getter]
+    pub fn is_empty(&self) -> bool {
+        self.inner.is_empty()
+    }
+
+    /// Render to an ANSI string at `width` columns (default: detected).
+    #[pyo3(signature = (width=None))]
+    pub fn render(&self, width: Option<usize>) -> String {
+        let width = width.unwrap_or_else(console::detect_width);
+        console::render(&self.inner.render(width))
+    }
+}
+
+/// Columns — `rich_rs.Columns(items, equal=..., column_count=..., padding=...)`
+/// with `.add(item)` and `.render(width)`.
+///
+/// Flows items column-first into equal-width or content-width columns,
+/// truncating at the render width. Items go through the markup engine.
+#[pyclass]
+pub struct Columns {
+    inner: columns::Columns,
+}
+
+#[pymethods]
+impl Columns {
+    /// Columns holding `items`; `equal` forces widest-item column widths,
+    /// `column_count` fixes the count (default: auto-fill the width),
+    /// `padding` spaces between columns (default 1).
+    #[new]
+    #[pyo3(signature = (items=None, equal=false, column_count=None, padding=1))]
+    pub fn new(
+        items: Option<Vec<String>>,
+        equal: bool,
+        column_count: Option<usize>,
+        padding: usize,
+    ) -> Self {
+        let mut inner = match items {
+            Some(items) => columns::Columns::new(items),
+            None => columns::Columns::default(),
+        };
+        inner = inner.with_padding(padding);
+        if let Some(count) = column_count {
+            inner = inner.with_column_count(count);
+        }
+        if equal {
+            inner = inner.with_equal(true);
+        }
+        Self { inner }
+    }
+
+    /// Append an item (markup-supported).
+    pub fn add(&mut self, item: &str) {
+        self.inner.add(item);
+    }
+
+    /// Number of items.
+    #[getter]
+    pub fn len(&self) -> usize {
+        self.inner.len()
+    }
+
+    /// True when there are no items.
+    #[getter]
+    pub fn is_empty(&self) -> bool {
+        self.inner.is_empty()
+    }
+
+    /// Render to an ANSI string at `width` columns (default: detected).
+    #[pyo3(signature = (width=None))]
+    pub fn render(&self, width: Option<usize>) -> String {
+        let width = width.unwrap_or_else(console::detect_width);
+        console::render(&self.inner.render(width))
+    }
+}
+
 /// The `rich_rs` module.
 #[pymodule]
 pub fn rich_rs(m: &Bound<'_, PyModule>) -> PyResult<()> {
@@ -615,6 +819,9 @@ pub fn rich_rs(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Live>()?;
     m.add_class::<Markdown>()?;
     m.add_class::<Prompt>()?;
+    m.add_class::<Panel>()?;
+    m.add_class::<Tree>()?;
+    m.add_class::<Columns>()?;
     m.add_function(wrap_pyfunction!(highlight, m)?)?;
     m.add_function(wrap_pyfunction!(render_markdown, m)?)?;
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;

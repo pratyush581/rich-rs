@@ -148,6 +148,15 @@ percentages, and `ceil`-rounded ETAs (`0:00:03`, never `0:00:02`).
 >>> choice = p.ask("Mode?", choices=["fast", "slow"])     # canonical choice back
 ```
 
+### Panels, trees, columns
+
+```pycon
+>>> console.print(rich.Panel("hello").set_title("Greeting"))   # rounded frame
+>>> t = rich.Tree("root"); t.add("child"); t.add(rich.Tree("sub"))
+>>> console.print(t)                                          # ├── └── guides
+>>> console.print(rich.Columns(["a", "b", "c", "d"], column_count=2))
+```
+
 ## What's in the box
 
 | Feature | Status |
@@ -160,7 +169,7 @@ percentages, and `ceil`-rounded ETAs (`0:00:03`, never `0:00:02`).
 | Prompts (ask / confirm / ask_path, validation, choices) | ✅ |
 | `Send + Sync` console — GIL-free rendering, free-threaded ready | ✅ |
 | abi3 wheels: Python 3.8–3.14, 5 platforms | ✅ |
-| Panels, trees, columns | 🔜 0.2.1 |
+| Panels, trees, columns | ✅ |
 | Word-wrap / scrollbar renderables | 🔜 |
 
 `rich-rs` aims to be the fast subset, not a 1:1 clone: `import rich_rs as

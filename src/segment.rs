@@ -1,6 +1,7 @@
 //! Segments — styled text, the unit the console writes.
 
 use crate::style::Style;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 /// A run of text with one style applied.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -25,6 +26,54 @@ impl Segment {
             style,
         }
     }
+}
+
+/// Display width of `text` — CJK and emoji count as two columns
+/// (rich's `cell_length` semantics).
+pub fn display_width(text: &str) -> usize {
+    UnicodeWidthStr::width(text)
+}
+
+/// Display width of one char (zero-width chars count as 0).
+pub fn char_width(ch: char) -> usize {
+    UnicodeWidthChar::width(ch).unwrap_or(0)
+}
+
+/// Truncate styled segments to `width` display columns, ending with `…` when
+/// cut (never when they already fit). Styles are preserved per run.
+pub fn truncate_segments(segs: &[Segment], width: usize) -> Vec<Segment> {
+    let total: usize = segs.iter().map(|s| display_width(&s.text)).sum();
+    if total <= width {
+        return segs.to_vec();
+    }
+    let mut out = Vec::new();
+    let mut used = 0;
+    for seg in segs {
+        if used >= width {
+            break;
+        }
+        let w = display_width(&seg.text);
+        if used + w <= width {
+            out.push(seg.clone());
+            used += w;
+        } else {
+            let room = width.saturating_sub(used);
+            let mut truncated = String::new();
+            let mut tw = 0;
+            for ch in seg.text.chars() {
+                let cw = char_width(ch);
+                if tw + cw > room.saturating_sub(1) {
+                    break;
+                }
+                truncated.push(ch);
+                tw += cw;
+            }
+            truncated.push('…');
+            out.push(Segment::styled(truncated, seg.style.clone()));
+            break;
+        }
+    }
+    out
 }
 
 #[cfg(test)]
