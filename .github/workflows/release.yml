@@ -16,7 +16,11 @@ jobs:
       matrix:
         include:
           - { platform: macos-latest, target: aarch64-apple-darwin }
-          - { platform: macos-latest, target: x86_64-apple-darwin }
+          # macos-x86 is built LOCALLY, not in CI: the cross-compile lands in
+          # the 15-min free-tier preemption zone every time. Build + upload:
+          #   maturin build --release --target x86_64-apple-darwin
+          #   gh release upload <tag> target/wheels/*x86_64*.whl
+          #   twine upload target/wheels/*x86_64*.whl
           - { platform: ubuntu-latest, target: x86_64-unknown-linux-gnu }
           - { platform: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu }
           - { platform: windows-latest, target: x86_64-pc-windows-msvc }

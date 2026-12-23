@@ -1,6 +1,6 @@
 # rich-rs
 
-**Python's `rich`, rebuilt in Rust.** Tables 19.8× faster, syntax highlighting 2.9× faster, dynamic renderables up to 30×, markup rendered with the GIL released — one abi3 wheel per platform, covering Python 3.8 → 3.14.
+**Python's `rich`, rebuilt in Rust.** Tables 19.8× faster, markdown 3.6× faster, progress bars 30× faster — with GIL-free spinner/live threads — one abi3 wheel per platform, covering Python 3.8 → 3.14.
 
 [![CI](https://github.com/pratyush581/rich-rs/actions/workflows/CI.yml/badge.svg)](https://github.com/pratyush581/rich-rs/actions/workflows/CI.yml)
 [![PyPI](https://img.shields.io/pypi/v/rich-rs)](https://pypi.org/project/rich-rs/)
@@ -9,8 +9,8 @@
 
 `rich` (647M downloads/month) powers every modern Python CLI — and its hot
 paths are pure Python. `rich-rs` rewrites the rendering core in Rust: the
-markup you already know, plus table and syntax rendering, measured against
-`rich` itself.
+markup you already know, plus tables, syntax highlighting, markdown, progress
+bars, spinners, live displays, and prompts — measured against `rich` itself.
 
 ```pycon
 >>> import rich_rs as rich
@@ -21,23 +21,25 @@ markup you already know, plus table and syntax rendering, measured against
 ## Benchmarks
 
 Apple M1 Max, release builds. Reproduce with `bench_vs_rich.py`,
-`bench_syntax.py` and `bench_dynamic.py` in the repo, and `cargo bench` for
-the rust core.
+`bench_syntax.py`, `bench_markdown.py`, and `bench_dynamic.py` in the repo,
+and `cargo bench` for the rust core.
 
-| Workload | rich 15.0.0 | rich-rs 0.1.0 | Speedup |
+| Workload | rich 15.0.0 | rich-rs | Speedup |
 |---|---|---|---|
 | Render a 10k×6 table (width 100) | 1754 ms | 88.5 ms | **19.8×** |
 | Render a 100×6 table | 18.1 ms | 1.1 ms | **16.1×** |
-| Highlight a 5,280-line Python file | ~330 ms | ~116 ms | **2.9×** |
 | Render a 10k-step progress bar (width 100) | 0.20 ms | 0.01 ms | **30.2×** |
 | One spinner frame | 0.03 ms | 0.00 ms | **15.2×** |
 | One Live refresh (ANSI diff) | 0.22 ms | 0.01 ms | **28.3×** |
+| Render a 236-line markdown doc | 18.96 ms | 5.25 ms | **3.6×** |
+| Highlight a 5,280-line Python file | ~330 ms | ~116 ms | **2.9×** |
 | Parse 100k markup tokens | — | 5.1 ms | rust core |
 | Render 100k styled segments | — | 3.3 ms | rust core |
 
-Honest caveats: the syntax number includes `rich`'s full render path (gutter,
-wrap, export) — tokenize-only comparisons run higher. And syntax highlighting
-wants a release build: debug builds are ~6× slower (Onig regexes).
+Honest caveats: the syntax and markdown numbers include `rich`'s full render
+path (gutter, wrap, export) — tokenize-only comparisons run higher. Rust-core
+rows have no `rich` counterpart. And onig-backed highlighting wants a release
+build: debug builds are ~6× slower.
 
 ## Install
 
@@ -47,8 +49,9 @@ pip uninstall rich-rs      # done
 ```
 
 One wheel per platform covers **Python 3.8 through 3.14** (abi3), including
-free-threaded (no-GIL) builds — the console is `Send + Sync`, so it works
-where pure-Python `rich` serializes on the GIL.
+free-threaded (no-GIL) builds — the console is `Send + Sync`, and the
+spinner/live driver threads never take the GIL, so rendering parallelizes
+where pure-Python `rich` serializes.
 
 From source (needs Rust + [maturin](https://www.maturin.rs)):
 
@@ -101,6 +104,18 @@ grammars, the same engine behind fast editors — with the embedded
 
 Unknown languages degrade to plain text instead of raising.
 
+### Markdown
+
+[comrak](https://github.com/okaneco/comrak)-parsed and rich-styled:
+per-level headings, bold/italic/strikethrough, inline code, fenced code
+(syntax-highlighted when the language is known), lists + tasklists,
+blockquotes, OSC-8 links, thematic breaks, and GFM tables.
+
+```pycon
+>>> console.print(rich.Markdown(open("README.md").read()))
+>>> console.print(rich.render_markdown("# hi", width=100))  # standalone
+```
+
 ### Progress, spinners, live
 
 Dynamic renderables driven by Rust threads that **never take the GIL** —
@@ -123,6 +138,16 @@ Bar, percentage and ETA mirror `rich` exactly: `━`/`╸`/`╺` half-cells, the
 cosine-blend pulse when the total is unknown, `{:>3.0f}` right-aligned
 percentages, and `ceil`-rounded ETAs (`0:00:03`, never `0:00:02`).
 
+### Prompts
+
+```pycon
+>>> p = rich.Prompt()
+>>> name = p.ask("Your name?", default="anon")            # empty → default
+>>> ok = p.confirm("Continue?", default=True)             # y/n, case-insensitive
+>>> path = p.ask_path("Config?", default="~/.config/app.toml")  # ~ + exists check
+>>> choice = p.ask("Mode?", choices=["fast", "slow"])     # canonical choice back
+```
+
 ## What's in the box
 
 | Feature | Status |
@@ -130,30 +155,30 @@ percentages, and `ceil`-rounded ETAs (`0:00:03`, never `0:00:02`).
 | Inline markup (styles, colors, links, escapes) | ✅ |
 | Tables (frame, headers, title, truncation) | ✅ |
 | Syntax highlighting (syntect, ~100 languages) | ✅ |
+| Markdown (comrak: headings, lists, quotes, tables, code) | ✅ |
+| Progress bars, spinners, live displays (GIL-free threads) | ✅ |
+| Prompts (ask / confirm / ask_path, validation, choices) | ✅ |
 | `Send + Sync` console — GIL-free rendering, free-threaded ready | ✅ |
 | abi3 wheels: Python 3.8–3.14, 5 platforms | ✅ |
-| Panels, trees, columns | 🔜 next |
-| Progress bars, spinners, live display (GIL-free threads) | ✅ |
-| Markdown-in-terminal (comrak) | 🔜 |
-| Prompts, file dialogs | 🔜 |
+| Panels, trees, columns | 🔜 0.2.1 |
+| Word-wrap / scrollbar renderables | 🔜 |
 
 `rich-rs` aims to be the fast subset, not a 1:1 clone: `import rich_rs as
 rich` covers the rendering paths programs actually hit, with `rich`-compatible
-behavior where it matters (markup semantics, literal fallbacks, table frames).
-Everything is MIT OR Apache-2.0.
+behavior where it matters (markup semantics, literal fallbacks, table frames,
+markdown styling). Everything is MIT OR Apache-2.0.
 
 ## Why Rust?
 
-- **Speed where it counts** — table layout and markup parsing are CPU-bound;
-  Rust turns `rich`'s slowest paths into microseconds.
-- **The GIL is optional** — the console holds no Python objects during render
-  (`Box<dyn Write + Send + Sync>`), so rendering parallelizes on free-threaded
-  CPython and in threaded servers.
+- **Speed where it counts** — layout, parsing, and highlighting are
+  CPU-bound; Rust turns `rich`'s slowest paths into microseconds.
+- **The GIL is optional** — spinner and live driver threads render in Rust
+  without touching Python, and the console holds no Python objects during
+  render (`Box<dyn Write + Send + Sync>`).
 - **One wheel, every Python** — abi3 means a single `cp38-abi3` wheel per
   platform instead of one per minor version.
 - **Better highlighter** — syntect's Onig-powered Sublime grammars beat
-  Pygments on both speed and language coverage; the theme data ships inside
-  the wheel (+638 KB).
+  Pygments on speed and coverage; theme data ships inside the wheel.
 
 ## Development
 
@@ -161,16 +186,19 @@ Everything is MIT OR Apache-2.0.
 uv venv && . .venv/bin/activate
 uv pip install rich pytest          # rich = the benchmark incumbent
 maturin develop
-cargo test                          # 69 rust tests
-pytest tests/ -q                    # 36 python tests
-cargo bench                         # criterion: markup + render + syntax + dynamic
+cargo test                          # 96 rust tests + doctests
+pytest tests/ -q                    # 62 python tests
+cargo bench                         # criterion: markup, render, syntax, progress, live
 python bench_vs_rich.py             # table + syntax vs rich 15
+python bench_markdown.py            # markdown vs rich 15
 python bench_dynamic.py             # progress + spinner + live vs rich 15
 ```
 
 CI runs fmt, clippy (`-D warnings`), the rust tests, a wheel build, and the
-python tests on every push; `v*` tags build the 5-platform wheel matrix and
-publish to PyPI + GitHub Releases.
+python tests on every push; `v*` tags build the 4-platform wheel matrix and
+publish to PyPI + GitHub Releases (the macOS x86_64 wheel is built locally —
+cross-compiling it in CI lands in the free-tier preemption zone every time;
+see the comment in `release.yml`).
 
 ## License
 
