@@ -32,6 +32,9 @@ and `cargo bench` for the rust core.
 | One spinner frame | 0.03 ms | 0.00 ms | **15.2×** |
 | One Live refresh (ANSI diff) | 0.22 ms | 0.01 ms | **28.3×** |
 | Render a 236-line markdown doc | 18.96 ms | 5.25 ms | **3.6×** |
+| Panel (title + subtitle) | 0.088 ms | 0.022 ms | **4.1×** |
+| Tree (20×3 nested) | 1.624 ms | 0.140 ms | **11.6×** |
+| Columns (60 items, 4 cols) | 2.509 ms | 0.132 ms | **19.0×** |
 | Highlight a 5,280-line Python file | ~330 ms | ~116 ms | **2.9×** |
 | Parse 100k markup tokens | — | 5.1 ms | rust core |
 | Render 100k styled segments | — | 3.3 ms | rust core |
