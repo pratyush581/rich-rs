@@ -1,20 +1,31 @@
 //! rich-rs — Python's `rich`, rebuilt in Rust.
 //!
 //! The fast path: markup parsing, styling, and ANSI rendering with the GIL
-//! released, plus tables and syntax highlighting.
+//! released, plus tables, syntax highlighting, and GIL-free dynamic
+//! renderables — progress bars, spinners, and live displays driven by
+//! background threads.
 
 pub mod console;
+pub mod live;
 pub mod markup;
+pub mod progress;
 pub mod segment;
+pub mod spinner;
 pub mod style;
 pub mod syntax;
 pub mod table;
+
+use std::io::{self, Write};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicUsize, Ordering},
+};
 
 use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
 
 /// Console — `rich_rs.Console()` with `.print(markup)`, `.print_code(code, lang)`,
-/// and `.print(table)`.
+/// `.print(table)`, and `.print(progress_bar | spinner | live)`.
 #[pyclass]
 pub struct Console {
     inner: console::Console,
@@ -30,7 +41,9 @@ impl Console {
         }
     }
 
-    /// Print rich markup (`console.print("[bold]hi[/]")`) or a [`Table`].
+    /// Print rich markup (`console.print("[bold]hi[/]")`), a [`Table`], a
+    /// [`ProgressBar`], a [`Spinner`] (its next frame), or a [`Live`] display
+    /// (its current frame).
     pub fn print(&mut self, obj: &Bound<'_, PyAny>) -> PyResult<()> {
         if let Ok(table) = obj.cast::<Table>() {
             let table = table.try_borrow()?;
@@ -38,11 +51,35 @@ impl Console {
             self.inner.write_segments(&segments);
             return Ok(());
         }
+        if let Ok(bar) = obj.cast::<ProgressBar>() {
+            let bar = bar.try_borrow()?;
+            let bar = bar.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let segments = bar.render(self.inner.width);
+            self.inner.write_segments(&segments);
+            return Ok(());
+        }
+        if let Ok(spinner) = obj.cast::<Spinner>() {
+            let spinner = spinner.try_borrow()?;
+            let segments = spinner.inner.render_frame(spinner.next_frame());
+            self.inner.write_segments(&segments);
+            return Ok(());
+        }
+        if let Ok(live) = obj.cast::<Live>() {
+            let live = live.try_borrow()?;
+            let frame = {
+                let inner = live.inner.lock().unwrap_or_else(|e| e.into_inner());
+                inner.render_frame(None)
+            };
+            self.inner.print_plain(&frame);
+            return Ok(());
+        }
         if let Ok(text) = obj.extract::<String>() {
             self.inner.print_markup(&text);
             return Ok(());
         }
-        Err(PyTypeError::new_err("print expects str or Table"))
+        Err(PyTypeError::new_err(
+            "print expects str, Table, ProgressBar, Spinner, or Live",
+        ))
     }
 
     /// Print literal text (no markup parsing).
@@ -120,6 +157,320 @@ impl Default for Table {
     }
 }
 
+/// A shared writer for the background threads started from Python.
+fn stdout_shared() -> console::SharedOut {
+    Arc::new(Mutex::new(
+        Box::new(io::stdout()) as Box<dyn Write + Send + Sync>
+    ))
+}
+
+/// ProgressBar — `rich_rs.ProgressBar(total, description)`.
+///
+/// A bar with advance/advance_to, renderable standalone (`.render(width)`) or
+/// inside a [`Live`]. The inner bar is shared ([`Arc<Mutex<…>>`]), so
+/// advancing from Python while a live driver thread renders is visible to the
+/// driver — the GIL-free animation story.
+#[pyclass]
+pub struct ProgressBar {
+    inner: Arc<Mutex<progress::ProgressBar>>,
+}
+
+impl ProgressBar {
+    fn locked(&self) -> std::sync::MutexGuard<'_, progress::ProgressBar> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+#[pymethods]
+impl ProgressBar {
+    /// A bar with `total` steps; `total=None` is a pulse bar (rich).
+    #[new]
+    #[pyo3(signature = (total=None, description=None))]
+    pub fn new(total: Option<usize>, description: Option<String>) -> Self {
+        let mut inner = match total {
+            Some(total) => progress::ProgressBar::new(total),
+            None => progress::ProgressBar::pulse(),
+        };
+        if let Some(description) = description {
+            inner.set_description(description);
+        }
+        Self {
+            inner: Arc::new(Mutex::new(inner)),
+        }
+    }
+
+    /// Advance by `n` steps (clamped at total).
+    #[pyo3(signature = (n=1))]
+    pub fn advance(&self, n: usize) {
+        self.locked().advance(n);
+    }
+
+    /// Set completion to `n` steps (clamped at total).
+    pub fn advance_to(&self, n: usize) {
+        self.locked().advance_to(n);
+    }
+
+    /// Set the description label.
+    pub fn set_description(&self, description: &str) {
+        self.locked().set_description(description);
+    }
+
+    /// Completed steps.
+    #[getter]
+    pub fn completed(&self) -> usize {
+        self.locked().completed()
+    }
+
+    /// Total steps, if known.
+    #[getter]
+    pub fn total(&self) -> Option<usize> {
+        self.locked().total()
+    }
+
+    /// Percentage complete in `0.0..=100.0`, if total is known.
+    #[getter]
+    pub fn percentage(&self) -> Option<f64> {
+        self.locked().percentage()
+    }
+
+    /// True when completed >= total.
+    #[getter]
+    pub fn finished(&self) -> bool {
+        self.locked().is_finished()
+    }
+
+    /// Render the full progress line (description, bar, percentage, time) to
+    /// an ANSI string at `width` columns (default: detected terminal width).
+    #[pyo3(signature = (width=None))]
+    pub fn render(&self, width: Option<usize>) -> String {
+        let width = width.unwrap_or_else(console::detect_width);
+        console::render(&self.locked().render(width))
+    }
+}
+
+/// Spinner — `rich_rs.Spinner("Working")` with `.render(frame)`, and a
+/// GIL-free background thread via `.start()` / `.stop()` (or `with`).
+///
+/// The thread spins in Rust without holding the GIL — the selling point over
+/// rich's Python timer loop: while the spinner spins, Python is free.
+#[pyclass]
+pub struct Spinner {
+    inner: spinner::Spinner,
+    /// Frame counter for `render()`/`print()` when no frame is given.
+    frame: AtomicUsize,
+    thread: Mutex<Option<spinner::SpinnerThread>>,
+}
+
+impl Spinner {
+    /// The next frame index (advances the internal counter).
+    fn next_frame(&self) -> usize {
+        self.frame.fetch_add(1, Ordering::Relaxed)
+    }
+}
+
+#[pymethods]
+impl Spinner {
+    /// The `dots` spinner (rich's default braille frames) labelled `text`.
+    #[new]
+    #[pyo3(signature = (text=""))]
+    pub fn new(text: &str) -> Self {
+        Self {
+            inner: spinner::Spinner::new("dots", text),
+            frame: AtomicUsize::new(0),
+            thread: Mutex::new(None),
+        }
+    }
+
+    /// Number of frames in the frame set.
+    #[getter]
+    pub fn frame_count(&self) -> usize {
+        self.inner.frame_count()
+    }
+
+    /// The label text.
+    #[getter]
+    pub fn text(&self) -> &str {
+        self.inner.text()
+    }
+
+    /// Render frame `i` to an ANSI string; `frame=None` advances an internal
+    /// counter, so repeated calls animate.
+    #[pyo3(signature = (frame=None))]
+    pub fn render(&self, frame: Option<usize>) -> String {
+        let i = frame.unwrap_or_else(|| self.frame.fetch_add(1, Ordering::Relaxed));
+        console::render(&self.inner.render_frame(i))
+    }
+
+    /// Start the background thread (it spins without holding the GIL).
+    pub fn start(&self) {
+        let mut guard = self.thread.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.as_ref().is_none_or(|t| t.is_finished()) {
+            let thread = spinner::SpinnerThread::spawn(stdout_shared(), self.inner.clone());
+            thread.start();
+            *guard = Some(thread);
+        }
+    }
+
+    /// Stop the background thread and join it.
+    pub fn stop(&self) {
+        let mut guard = self.thread.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(mut thread) = guard.take() {
+            thread.stop();
+        }
+    }
+
+    /// True while the background thread is spinning.
+    #[getter]
+    pub fn running(&self) -> bool {
+        self.thread
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .is_some_and(|t| t.is_running())
+    }
+
+    /// `with rich_rs.Spinner("Working") as spinner:` — start/stop around a block.
+    pub fn __enter__(slf: PyRef<'_, Self>) -> PyRef<'_, Self> {
+        slf.start();
+        slf
+    }
+
+    /// Ends the block: stop the thread.
+    pub fn __exit__(
+        &self,
+        _exc_type: &Bound<'_, PyAny>,
+        _exc_value: &Bound<'_, PyAny>,
+        _exc_tb: &Bound<'_, PyAny>,
+    ) {
+        self.stop();
+    }
+}
+
+/// Live — `rich_rs.Live(width)` holding renderables, with an ANSI-diff
+/// refresh and a GIL-free background refresh thread.
+///
+/// Add [`ProgressBar`]s (shared — advances from Python are visible to the
+/// driver), [`Spinner`]s, [`Table`]s (snapshots), or markup text.
+#[pyclass]
+pub struct Live {
+    inner: Arc<Mutex<live::Live>>,
+    driver: Mutex<Option<live::LiveDriver>>,
+}
+
+#[pymethods]
+impl Live {
+    /// An empty live display at `width` columns (default: detected).
+    #[new]
+    #[pyo3(signature = (width=None))]
+    pub fn new(width: Option<usize>) -> Self {
+        Self {
+            inner: Arc::new(Mutex::new(live::Live::new(
+                width.unwrap_or_else(console::detect_width),
+            ))),
+            driver: Mutex::new(None),
+        }
+    }
+
+    /// Add a renderable: ProgressBar (shared), Spinner, Table (snapshot),
+    /// or rich markup text.
+    pub fn add(&self, obj: &Bound<'_, PyAny>) -> PyResult<()> {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if let Ok(bar) = obj.cast::<ProgressBar>() {
+            let bar = bar.try_borrow()?;
+            inner.add(live::LiveRenderable::Progress(Arc::clone(&bar.inner)));
+            return Ok(());
+        }
+        if let Ok(spinner) = obj.cast::<Spinner>() {
+            let spinner = spinner.try_borrow()?;
+            inner.add(live::LiveRenderable::spinner(spinner.inner.clone()));
+            return Ok(());
+        }
+        if let Ok(table) = obj.cast::<Table>() {
+            let table = table.try_borrow()?;
+            inner.add(live::LiveRenderable::table(table.inner.clone()));
+            return Ok(());
+        }
+        if let Ok(text) = obj.extract::<String>() {
+            inner.add(live::LiveRenderable::text(text));
+            return Ok(());
+        }
+        Err(PyTypeError::new_err(
+            "add expects ProgressBar, Spinner, Table, or str",
+        ))
+    }
+
+    /// Render the current frame (no diff codes, no write).
+    #[pyo3(signature = (width=None))]
+    pub fn render(&self, width: Option<usize>) -> String {
+        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        inner.render_frame(width)
+    }
+
+    /// The diffed frame: cursor-home, clear-below, rewrite — exactly what
+    /// [`refresh`] and the driver thread write.
+    #[pyo3(signature = (width=None))]
+    pub fn diff(&self, width: Option<usize>) -> String {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        inner.diff_string(width)
+    }
+
+    /// Refresh: write the diffed frame to stdout (rich's `live.refresh()`).
+    pub fn refresh(&self) -> PyResult<()> {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let frame = inner.diff_string(None);
+        let mut out = io::stdout();
+        out.write_all(frame.as_bytes())?;
+        out.flush()?;
+        Ok(())
+    }
+
+    /// Start the background refresh thread (GIL-free) at
+    /// `refresh_per_second` (rich's default: 4).
+    #[pyo3(signature = (refresh_per_second=None))]
+    pub fn start(&self, refresh_per_second: Option<f64>) {
+        let mut guard = self.driver.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.as_ref().is_none_or(|d| d.is_finished()) {
+            let driver = live::LiveDriver::spawn(Arc::clone(&self.inner), stdout_shared());
+            driver.start(refresh_per_second);
+            *guard = Some(driver);
+        }
+    }
+
+    /// Stop the refresh thread and join it.
+    pub fn stop(&self) {
+        let mut guard = self.driver.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(mut driver) = guard.take() {
+            driver.stop();
+        }
+    }
+
+    /// True while the refresh thread is running.
+    #[getter]
+    pub fn running(&self) -> bool {
+        self.driver
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .is_some_and(|d| d.is_running())
+    }
+
+    /// `with rich_rs.Live() as live:` — start/stop the driver around a block.
+    pub fn __enter__(slf: PyRef<'_, Self>) -> PyRef<'_, Self> {
+        slf.start(None);
+        slf
+    }
+
+    /// Ends the block: stop the driver.
+    pub fn __exit__(
+        &self,
+        _exc_type: &Bound<'_, PyAny>,
+        _exc_value: &Bound<'_, PyAny>,
+        _exc_tb: &Bound<'_, PyAny>,
+    ) {
+        self.stop();
+    }
+}
+
 /// Highlight `code` in `language`, returning the ANSI-styled string.
 ///
 /// Standalone alternative to [`Console::print_code`]: highlight with the
@@ -135,6 +486,9 @@ pub fn highlight(code: &str, language: &str) -> String {
 pub fn rich_rs(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Console>()?;
     m.add_class::<Table>()?;
+    m.add_class::<ProgressBar>()?;
+    m.add_class::<Spinner>()?;
+    m.add_class::<Live>()?;
     m.add_function(wrap_pyfunction!(highlight, m)?)?;
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
     Ok(())
