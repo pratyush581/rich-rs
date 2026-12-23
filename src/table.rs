@@ -17,6 +17,7 @@
 //! ```
 
 use crate::{
+    markup,
     segment::Segment,
     style::{Style, attr},
 };
@@ -118,7 +119,11 @@ impl Table {
             segments.push(Segment::plain("\n"));
         }
         for row in &self.rows {
-            push_row(&mut segments, row, &widths, &Style::default(), &border);
+            for (i, w) in widths.iter().enumerate() {
+                let cell = row.get(i).map(String::as_str).unwrap_or("");
+                push_data_cell(&mut segments, cell, *w, &border);
+            }
+            segments.push(Segment::styled("│", border.clone()));
             segments.push(Segment::plain("\n"));
         }
         segments.push(Segment::styled(
@@ -134,7 +139,7 @@ impl Table {
         let mut widths: Vec<usize> = self.columns.iter().map(|h| display_width(h)).collect();
         for row in &self.rows {
             for (i, cell) in row.iter().enumerate().take(widths.len()) {
-                widths[i] = widths[i].max(display_width(cell));
+                widths[i] = widths[i].max(visible_width(cell));
             }
         }
         let frame = 3 * widths.len() + 1;
@@ -237,6 +242,41 @@ fn pad_cell(cell: &str, width: usize) -> String {
         width.saturating_sub(display_width(&out)),
     ));
     out
+}
+
+/// Display width of a markup cell: the visible text, tags removed.
+fn visible_width(cell: &str) -> usize {
+    markup::parse(cell)
+        .iter()
+        .map(|s| display_width(&s.text))
+        .sum()
+}
+
+/// One data cell: `│`, gutter, the cell's markup-parsed segments truncated to
+/// the column width (overflow gets rich's `…`), padding, trailing gutter.
+fn push_data_cell(segments: &mut Vec<Segment>, cell: &str, w: usize, border: &Style) {
+    segments.push(Segment::styled("│", border.clone()));
+    segments.push(Segment::plain(" "));
+    let parsed = markup::parse(cell);
+    let mut used = 0usize;
+    for seg in parsed {
+        let avail = w.saturating_sub(used);
+        if display_width(&seg.text) <= avail {
+            used += display_width(&seg.text);
+            segments.push(seg);
+        } else if avail > 0 {
+            let mut truncated: String = seg.text.chars().take(avail - 1).collect();
+            truncated.push(ELLIPSIS);
+            segments.push(Segment::styled(&truncated, seg.style));
+            used = w;
+        } else {
+            break;
+        }
+    }
+    if used < w {
+        segments.push(Segment::plain(" ".repeat(w - used)));
+    }
+    segments.push(Segment::plain(" "));
 }
 
 /// Center `title` within `total` columns, truncating when wider.

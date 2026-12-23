@@ -33,4 +33,4 @@ def test_console_print_code(capfd):
 def test_console_print_code_plain_fallback(capfd):
     c = rich.Console()
     c.print_code("hello", "klingon")
-    assert capfd.readouterr().out == "hello"
+    assert capfd.readouterr().out == "hello\n"

@@ -66,24 +66,29 @@ impl Console {
         }
     }
 
-    /// Print rich markup (`[bold]hi[/]`).
+    /// Print rich markup (`[bold]hi[/]`), newline-terminated like `rich`.
     pub fn print_markup(&mut self, text: &str) {
         let segments = markup::parse(text);
-        let rendered = render(&segments);
-        let _ = self.out.write_all(rendered.as_bytes());
-        let _ = self.out.flush();
+        self.write_segments(&segments);
     }
 
-    /// Print literal text (no markup parsing).
+    /// Print literal text (no markup parsing), newline-terminated.
     pub fn print_plain(&mut self, text: &str) {
-        let rendered = render(&[Segment::plain(text)]);
+        let mut rendered = render(&[Segment::plain(text)]);
+        if !rendered.ends_with('\n') {
+            rendered.push('\n');
+        }
         let _ = self.out.write_all(rendered.as_bytes());
         let _ = self.out.flush();
     }
 
-    /// Write segments with SGR styling, OSC-8 links, and resets.
+    /// Write segments with SGR styling, OSC-8 links, and resets; always
+    /// newline-terminated (rich's print adds one after every object).
     pub fn write_segments(&mut self, segments: &[Segment]) {
-        let rendered = render(segments);
+        let mut rendered = render(segments);
+        if !rendered.ends_with('\n') {
+            rendered.push('\n');
+        }
         let _ = self.out.write_all(rendered.as_bytes());
         let _ = self.out.flush();
     }

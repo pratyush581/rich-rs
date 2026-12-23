@@ -39,18 +39,26 @@ pub fn char_width(ch: char) -> usize {
     UnicodeWidthChar::width(ch).unwrap_or(0)
 }
 
-/// Truncate styled segments to `width` display columns, ending with `…` when
-/// cut (never when they already fit). Styles are preserved per run.
+/// Truncate styled segments to `width` display columns **per line**, ending a
+/// cut line with `…` (lines that already fit pass through untouched). Newline
+/// segments reset the budget and un-cut the next line; styles survive per run.
 pub fn truncate_segments(segs: &[Segment], width: usize) -> Vec<Segment> {
     let total: usize = segs.iter().map(|s| display_width(&s.text)).sum();
     if total <= width {
         return segs.to_vec();
     }
     let mut out = Vec::new();
-    let mut used = 0;
+    let mut used = 0usize;
+    let mut cut = false;
     for seg in segs {
-        if used >= width {
-            break;
+        if seg.text.contains('\n') {
+            out.push(seg.clone());
+            used = 0;
+            cut = false;
+            continue;
+        }
+        if cut {
+            continue;
         }
         let w = display_width(&seg.text);
         if used + w <= width {
@@ -70,7 +78,7 @@ pub fn truncate_segments(segs: &[Segment], width: usize) -> Vec<Segment> {
             }
             truncated.push('…');
             out.push(Segment::styled(truncated, seg.style.clone()));
-            break;
+            cut = true;
         }
     }
     out

@@ -165,9 +165,10 @@ impl Table {
         self.inner.add_row(values);
     }
 
-    /// Set the title, centered above the frame.
-    pub fn set_title(&mut self, title: &str) {
-        self.inner.set_title(title);
+    /// Set the title, centered above the frame; chainable.
+    pub fn set_title<'a>(mut this: PyRefMut<'a, Self>, title: &str) -> PyRefMut<'a, Self> {
+        this.inner.set_title(title);
+        this
     }
 
     /// Show or hide the header row.
@@ -240,9 +241,10 @@ impl ProgressBar {
         self.locked().advance_to(n);
     }
 
-    /// Set the description label.
-    pub fn set_description(&self, description: &str) {
-        self.locked().set_description(description);
+    /// Set the description label; chainable.
+    pub fn set_description<'a>(this: PyRefMut<'a, Self>, description: &str) -> PyRefMut<'a, Self> {
+        this.locked().set_description(description);
+        this
     }
 
     /// Completed steps.
@@ -649,35 +651,44 @@ impl Panel {
         }
     }
 
-    /// Centered title on the top border (bold).
-    pub fn set_title(&mut self, title: &str) {
-        self.inner = self.inner.clone().with_title(title);
+    /// Centered title on the top border (bold); chainable.
+    pub fn set_title<'a>(mut this: PyRefMut<'a, Self>, title: &str) -> PyRefMut<'a, Self> {
+        this.inner = this.inner.clone().with_title(title);
+        this
     }
 
-    /// Centered subtitle on the bottom border (bold).
-    pub fn set_subtitle(&mut self, subtitle: &str) {
-        self.inner = self.inner.clone().with_subtitle(subtitle);
+    /// Centered subtitle on the bottom border (bold); chainable.
+    pub fn set_subtitle<'a>(mut this: PyRefMut<'a, Self>, subtitle: &str) -> PyRefMut<'a, Self> {
+        this.inner = this.inner.clone().with_subtitle(subtitle);
+        this
     }
 
     /// Frame style: `"rounded"` (default) or `"square"`.
-    pub fn set_box(&mut self, style: &str) {
+    pub fn set_box<'a>(mut this: PyRefMut<'a, Self>, style: &str) -> PyRefMut<'a, Self> {
         let box_style = if style.eq_ignore_ascii_case("square") {
             panel::BoxStyle::Square
         } else {
             panel::BoxStyle::Rounded
         };
-        self.inner = self.inner.clone().with_box(box_style);
+        this.inner = this.inner.clone().with_box(box_style);
+        this
     }
 
     /// Inner padding: `vertical` blank lines and `horizontal` blank cells.
     #[pyo3(signature = (vertical, horizontal=1))]
-    pub fn set_padding(&mut self, vertical: usize, horizontal: usize) {
-        self.inner = self.inner.clone().with_padding((vertical, horizontal));
+    pub fn set_padding<'a>(
+        mut this: PyRefMut<'a, Self>,
+        vertical: usize,
+        horizontal: usize,
+    ) -> PyRefMut<'a, Self> {
+        this.inner = this.inner.clone().with_padding((vertical, horizontal));
+        this
     }
 
-    /// Force a panel width (default: fill the render width).
-    pub fn set_width(&mut self, width: usize) {
-        self.inner = self.inner.clone().with_width(width);
+    /// Force a panel width (default: fill the render width); chainable.
+    pub fn set_width<'a>(mut this: PyRefMut<'a, Self>, width: usize) -> PyRefMut<'a, Self> {
+        this.inner = this.inner.clone().with_width(width);
+        this
     }
 
     /// Render to an ANSI string at `width` columns.

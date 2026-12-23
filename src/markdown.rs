@@ -390,6 +390,9 @@ fn dim_lines(code: &str, out: &mut Vec<Segment>) {
 /// One wrapping token: a styled word, or a forced line break.
 enum Tok<'a> {
     Word(&'a str, &'a Style),
+    /// A run of original whitespace between words; runs containing `\n`
+    /// become `Break` instead.
+    Space(&'a str),
     Break,
 }
 
@@ -413,6 +416,10 @@ fn tokenize<'a>(segs: &'a [Segment]) -> Vec<Tok<'a>> {
             let run = &after[..after.len() - ws.len()];
             if run.contains('\n') {
                 toks.push(Tok::Break);
+            } else {
+                // Keep the original spacing: a word glued to the next one
+                // (e.g. a link followed by ",") must not gain a separator.
+                toks.push(Tok::Space(run));
             }
             rest = ws;
         }
@@ -428,10 +435,19 @@ fn wrap_lines(segs: &[Segment], width: usize) -> Vec<Segment> {
     let mut out: Vec<Segment> = Vec::new();
     let mut line: Vec<Segment> = Vec::new();
     let mut used = 0usize;
+    let mut pending: &str = "";
     for tok in &toks {
-        let Tok::Word(word, style) = tok else {
-            flush_line(&mut line, &mut out, &mut used);
-            continue;
+        let (word, style) = match tok {
+            Tok::Space(run) => {
+                pending = run;
+                continue;
+            }
+            Tok::Break => {
+                flush_line(&mut line, &mut out, &mut used);
+                pending = "";
+                continue;
+            }
+            Tok::Word(word, style) => (word, style),
         };
         let word_width = word.chars().count();
         if word_width > width {
@@ -450,19 +466,22 @@ fn wrap_lines(segs: &[Segment], width: usize) -> Vec<Segment> {
                 }
                 i = end;
             }
+            pending = "";
             continue;
         }
-        if used > 0 && used + 1 + word_width > width {
+        let pending_width = pending.chars().count();
+        if used > 0 && used + pending_width + word_width > width {
             flush_line(&mut line, &mut out, &mut used);
         }
         if used > 0 {
             // The separator carries the *next* word's style, so same-style
             // words stay one run (rich keeps the space inside `a link`).
-            push_seg(&mut line, " ", style);
-            used += 1;
+            push_seg(&mut line, pending, style);
+            used += pending_width;
         }
         push_seg(&mut line, word, style);
         used += word_width;
+        pending = "";
     }
     flush_line(&mut line, &mut out, &mut used);
     out
