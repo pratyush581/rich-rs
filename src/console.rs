@@ -1,8 +1,13 @@
 //! Console — writes styled segments to a writer with ANSI styling.
 
 use std::io::{self, Write};
+use std::sync::{Arc, Mutex};
 
 use crate::{markup, segment::Segment, style::Style};
+
+/// A shared, lockable writer — background threads (spinner/live drivers) and
+/// the console both write through it, so frames never interleave mid-line.
+pub type SharedOut = Arc<Mutex<Box<dyn Write + Send + Sync>>>;
 
 /// Render segments to an ANSI-styled string (pure — no writer).
 ///
@@ -85,7 +90,7 @@ impl Console {
 }
 
 /// Terminal width from `COLUMNS`, falling back to 80.
-fn detect_width() -> usize {
+pub fn detect_width() -> usize {
     std::env::var("COLUMNS")
         .ok()
         .and_then(|v| v.parse().ok())

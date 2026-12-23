@@ -1,6 +1,6 @@
 # rich-rs
 
-**Python's `rich`, rebuilt in Rust.** Tables 19.8× faster, syntax highlighting 2.9× faster, markup rendered with the GIL released — one abi3 wheel per platform, covering Python 3.8 → 3.14.
+**Python's `rich`, rebuilt in Rust.** Tables 19.8× faster, syntax highlighting 2.9× faster, dynamic renderables up to 30×, markup rendered with the GIL released — one abi3 wheel per platform, covering Python 3.8 → 3.14.
 
 [![CI](https://github.com/pratyush581/rich-rs/actions/workflows/CI.yml/badge.svg)](https://github.com/pratyush581/rich-rs/actions/workflows/CI.yml)
 [![PyPI](https://img.shields.io/pypi/v/rich-rs)](https://pypi.org/project/rich-rs/)
@@ -20,14 +20,18 @@ markup you already know, plus table and syntax rendering, measured against
 
 ## Benchmarks
 
-Apple M1 Max, release builds. Reproduce with `bench_vs_rich.py` and
-`bench_syntax.py` in the repo, and `cargo bench` for the rust core.
+Apple M1 Max, release builds. Reproduce with `bench_vs_rich.py`,
+`bench_syntax.py` and `bench_dynamic.py` in the repo, and `cargo bench` for
+the rust core.
 
 | Workload | rich 15.0.0 | rich-rs 0.1.0 | Speedup |
 |---|---|---|---|
 | Render a 10k×6 table (width 100) | 1754 ms | 88.5 ms | **19.8×** |
 | Render a 100×6 table | 18.1 ms | 1.1 ms | **16.1×** |
 | Highlight a 5,280-line Python file | ~330 ms | ~116 ms | **2.9×** |
+| Render a 10k-step progress bar (width 100) | 0.20 ms | 0.01 ms | **30.2×** |
+| One spinner frame | 0.03 ms | 0.00 ms | **15.2×** |
+| One Live refresh (ANSI diff) | 0.22 ms | 0.01 ms | **28.3×** |
 | Parse 100k markup tokens | — | 5.1 ms | rust core |
 | Render 100k styled segments | — | 3.3 ms | rust core |
 
@@ -97,6 +101,28 @@ grammars, the same engine behind fast editors — with the embedded
 
 Unknown languages degrade to plain text instead of raising.
 
+### Progress, spinners, live
+
+Dynamic renderables driven by Rust threads that **never take the GIL** —
+`rich` animates from a Python refresh thread; ours spin in Rust while Python
+keeps working (free-threaded-ready by construction):
+
+```pycon
+>>> bar = rich.ProgressBar(10_000, "Parsing")
+>>> bar.advance(5_000)
+>>> console.print(bar)                 # full-width bar, 50%, ETA
+>>> with rich.Spinner("Working"):      # animates on a background thread
+...     do_work()
+>>> live = rich.Live(80)               # auto-refresh + cursor-home diff
+>>> live.add(bar)
+>>> live.start()
+>>> live.stop()
+```
+
+Bar, percentage and ETA mirror `rich` exactly: `━`/`╸`/`╺` half-cells, the
+cosine-blend pulse when the total is unknown, `{:>3.0f}` right-aligned
+percentages, and `ceil`-rounded ETAs (`0:00:03`, never `0:00:02`).
+
 ## What's in the box
 
 | Feature | Status |
@@ -107,7 +133,7 @@ Unknown languages degrade to plain text instead of raising.
 | `Send + Sync` console — GIL-free rendering, free-threaded ready | ✅ |
 | abi3 wheels: Python 3.8–3.14, 5 platforms | ✅ |
 | Panels, trees, columns | 🔜 next |
-| Progress bars, spinners, live display | 🔜 |
+| Progress bars, spinners, live display (GIL-free threads) | ✅ |
 | Markdown-in-terminal (comrak) | 🔜 |
 | Prompts, file dialogs | 🔜 |
 
@@ -135,10 +161,11 @@ Everything is MIT OR Apache-2.0.
 uv venv && . .venv/bin/activate
 uv pip install rich pytest          # rich = the benchmark incumbent
 maturin develop
-cargo test                          # 41 rust tests
-pytest tests/ -q                    # 17 python tests
-cargo bench                         # criterion: markup + render + syntax
+cargo test                          # 69 rust tests
+pytest tests/ -q                    # 36 python tests
+cargo bench                         # criterion: markup + render + syntax + dynamic
 python bench_vs_rich.py             # table + syntax vs rich 15
+python bench_dynamic.py             # progress + spinner + live vs rich 15
 ```
 
 CI runs fmt, clippy (`-D warnings`), the rust tests, a wheel build, and the
