@@ -50,11 +50,12 @@ jobs:
           path: dist
           merge-multiple: true
       - uses: actions/setup-python@v5
-      - name: Publish to PyPI
-        run: |
-          pip install uv
-          uv publish dist/* --token *** secrets.PYPI_TOKEN }}
       - name: GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           files: dist/*
+      - name: Publish to PyPI
+        continue-on-error: true # macos-x86 is uploaded manually; CI publish can 400-dup
+        run: |
+          pip install twine
+          twine upload dist/* -u __token__ -p ${{ secrets.PYPI_API_TOKEN }}
